@@ -1683,7 +1683,7 @@ class ZombieCleanupTestCase(base.BaseTestCase):
 
     @mock.patch('signal.signal')
     def test_signal_handler_installation(self, mock_signal):
-        """Test that the SIGCHLD signal handler is properly installed"""
+        """Test that the signal handlers are properly installed"""
         # Create a mock args object with all necessary attributes
         mock_args = mock.Mock()
         mock_args.ssl_certificate = None
@@ -1702,8 +1702,15 @@ class ZombieCleanupTestCase(base.BaseTestCase):
                 # Call main function
                 main.main()
 
-        # Verify signal.signal was called with SIGCHLD and cleanup function
-        mock_signal.assert_called_with(signal.SIGCHLD, main.cleanup_zombies)
+        mock_signal.assert_has_calls([
+            mock.call(signal.SIGTERM, main.exit_on_sigterm),
+            mock.call(signal.SIGCHLD, main.cleanup_zombies),
+        ], any_order=True)
+
+    def test_exit_on_sigterm(self):
+        exc = self.assertRaises(SystemExit, main.exit_on_sigterm,
+                                signal.SIGTERM, None)
+        self.assertEqual(0, exc.code)
 
     @mock.patch('os.waitpid')
     def test_cleanup_zombies_with_different_exit_statuses(self, mock_waitpid):

@@ -1162,6 +1162,11 @@ def cleanup_zombies(signum, frame):
             pass
 
 
+def exit_on_sigterm(signum, frame):
+    """Signal handler for SIGTERM that stops the emulator."""
+    sys.exit(0)
+
+
 def parse_args():
     parser = argparse.ArgumentParser('sushy-emulator')
     parser.add_argument('--config',
@@ -1228,6 +1233,10 @@ def parse_args():
 def main():
 
     args = parse_args()
+
+    # The kernel does not apply the default action of SIGTERM to PID 1, which
+    # the emulator usually is in a container
+    signal.signal(signal.SIGTERM, exit_on_sigterm)
 
     # Install the SIGCHLD handler to clean up zombie processes
     signal.signal(signal.SIGCHLD, cleanup_zombies)
