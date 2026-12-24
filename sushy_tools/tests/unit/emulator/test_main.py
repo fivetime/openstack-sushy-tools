@@ -45,6 +45,49 @@ class EmulatorTestCase(base.BaseTestCase):
         )
 
 
+class SystemsDriverTestCase(base.BaseTestCase):
+    """Which driver the configuration selects"""
+
+    def _systems(self, **config):
+        app = main.Application()
+        app.config.update(config)
+        with mock.patch.multiple(
+                main, libvirtdriver=mock.DEFAULT, incusdriver=mock.DEFAULT,
+                multidriver=mock.DEFAULT) as drivers:
+            systems = app.systems
+
+        self.drivers = drivers
+        return systems
+
+    @staticmethod
+    def _created(cls):
+        return cls.initialize.return_value.return_value
+
+    def test_libvirt_is_the_default(self):
+        systems = self._systems()
+        self.assertIs(
+            self._created(self.drivers['libvirtdriver'].LibvirtDriver),
+            systems)
+        self.drivers['incusdriver'].IncusDriver.initialize.assert_not_called()
+
+    def test_incus(self):
+        systems = self._systems(SUSHY_EMULATOR_INCUS_SOCKET='/run/incus.sock')
+        self.assertIs(self._created(self.drivers['incusdriver'].IncusDriver),
+                      systems)
+        self.drivers['libvirtdriver'].LibvirtDriver.initialize \
+            .assert_not_called()
+
+    def test_libvirt_and_incus(self):
+        systems = self._systems(SUSHY_EMULATOR_INCUS_SOCKET='/run/incus.sock',
+                                SUSHY_EMULATOR_LIBVIRT_URI='qemu:///system')
+        multi = self.drivers['multidriver'].MultiDriver
+        self.assertIs(self._created(multi), systems)
+        multi.initialize.assert_called_once_with(
+            mock.ANY, mock.ANY,
+            [self._created(self.drivers['libvirtdriver'].LibvirtDriver),
+             self._created(self.drivers['incusdriver'].IncusDriver)])
+
+
 class CommonTestCase(EmulatorTestCase):
 
     @patch_resource('systems')
