@@ -71,12 +71,9 @@ class IncusDriverTestCase(base.BaseTestCase):
             FakeInstance('other', '11111111-1111-1111-1111-111111111111'),
             self.node]
 
-        cache = {}
-        with mock.patch('sushy_tools.emulator.memoize.PersistentDict',
-                        return_value=cache, autospec=True):
-            self.logger = mock.MagicMock()
-            self.driver = incusdriver.IncusDriver.initialize(
-                {}, self.logger, '/run/incus.sock')()
+        self.logger = mock.MagicMock()
+        self.driver = incusdriver.IncusDriver.initialize(
+            {}, self.logger, '/run/incus.sock')()
 
     def _state_calls(self):
         return [c.kwargs['json'] for c in
@@ -191,10 +188,13 @@ class IncusDriverTestCase(base.BaseTestCase):
 
     def test_boot_device(self):
         self.assertEqual('Hdd', self.driver.get_boot_device(UUID))
-        self.driver.set_boot_device(UUID, 'Pxe')
-        self.assertEqual('Pxe', self.driver.get_boot_device(UUID))
+        self.driver.set_boot_device(UUID, 'Hdd')
+        for device in ('Pxe', 'Cd'):
+            self.assertRaises(error.NotSupportedError,
+                              self.driver.set_boot_device, UUID, device)
+        self.assertEqual('Hdd', self.driver.get_boot_device(UUID))
         self.assertRaises(error.NotFound, self.driver.set_boot_device,
-                          'nope', 'Pxe')
+                          'nope', 'Hdd')
 
     def test_no_firmware_nor_media(self):
         self.assertRaises(error.NotSupportedError,

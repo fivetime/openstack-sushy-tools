@@ -781,9 +781,9 @@ longer goes on in the background and its failure is logged. An instance that
 does not shut down within ``SUSHY_EMULATOR_INCUS_SHUTDOWN_TIMEOUT`` seconds is
 left running.
 
-System containers have no firmware. Their boot device can be set, but has no
-effect, and virtual media and network boot are not supported. Ironic can
-therefore control their power, but not deploy them.
+System containers have no firmware. They only start from their disk: selecting
+``Cd`` or ``Pxe`` as the boot device is refused. Ironic can therefore control
+their power, but not deploy them.
 
 With ``SUSHY_EMULATOR_LIBVIRT_URI`` set as well, one emulator serves both the
 libvirt domains and the Incus instances. A name that exists in both is refused,
