@@ -18,7 +18,6 @@ import uuid
 import requests
 
 from sushy_tools.emulator import constants
-from sushy_tools.emulator import memoize
 from sushy_tools.emulator.resources.systems.base import AbstractSystemsDriver
 from sushy_tools import error
 
@@ -46,8 +45,8 @@ class IncusDriver(AbstractSystemsDriver):
     """Incus driver
 
     Power management of Incus instances. A system container has no firmware:
-    its boot device is only remembered, and there is no boot mode, network
-    boot or virtual media.
+    it only starts from its disk, and there is no boot mode, network boot or
+    virtual media.
     """
 
     # What a Redfish reset does: Incus action, by force, on a running instance
@@ -70,10 +69,6 @@ class IncusDriver(AbstractSystemsDriver):
     def __init__(self):
         super().__init__()
         self._client = None
-        self._boot_devices = memoize.PersistentDict()
-        if hasattr(self._boot_devices, 'make_permanent'):
-            self._boot_devices.make_permanent(
-                self._config.get('SUSHY_EMULATOR_STATE_DIR'), 'incusdriver')
 
     @contextlib.contextmanager
     def _connection(self):
@@ -197,13 +192,20 @@ class IncusDriver(AbstractSystemsDriver):
                 raise failures[0]
 
     def get_boot_device(self, identity):
-        """Get the boot device that was last set"""
-        return self._boot_devices.get(self.uuid(identity),
-                                      constants.DEVICE_TYPE_HDD)
+        """Get the boot device, which is always the disk"""
+        self._get(identity)
+        return constants.DEVICE_TYPE_HDD
 
     def set_boot_device(self, identity, boot_source):
-        """Remember the boot device, which has no effect on a container"""
-        self._boot_devices[self.uuid(identity)] = boot_source
+        """Accept the disk and nothing else
+
+        A client that wants to boot a ramdisk would otherwise wait for it in
+        vain.
+        """
+        self._get(identity)
+        if boot_source != constants.DEVICE_TYPE_HDD:
+            raise error.NotSupportedError(
+                'An Incus instance cannot boot from %s' % boot_source)
 
     def get_total_memory(self, identity):
         """Get the memory limit in GiB"""
@@ -223,6 +225,12 @@ class IncusDriver(AbstractSystemsDriver):
         # A set of CPUs, such as 0-3,8
         ranges = [part.split('-') for part in limit.split(',')]
         return sum(int(cpus[-1]) - int(cpus[0]) + 1 for cpus in ranges)
+
+    def get_processors(self, identity):
+        """Get one processor for each CPU of the CPU limit"""
+        return [{'id': 'CPU%d' % cpu, 'socket': 'CPU %d' % cpu,
+                 'model': 'N/A', 'vendor': 'N/A', 'cores': '1', 'threads': '1'}
+                for cpu in range(self.get_total_cpus(identity))]
 
     def get_nics(self, identity):
         """Get the network interfaces"""
