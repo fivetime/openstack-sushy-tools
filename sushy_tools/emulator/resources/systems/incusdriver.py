@@ -224,6 +224,12 @@ class IncusDriver(AbstractSystemsDriver):
         ranges = [part.split('-') for part in limit.split(',')]
         return sum(int(cpus[-1]) - int(cpus[0]) + 1 for cpus in ranges)
 
+    def get_processors(self, identity):
+        """Get one processor for each CPU of the CPU limit"""
+        return [{'id': 'CPU%d' % cpu, 'socket': 'CPU %d' % cpu,
+                 'model': 'N/A', 'vendor': 'N/A', 'cores': '1', 'threads': '1'}
+                for cpu in range(self.get_total_cpus(identity))]
+
     def get_nics(self, identity):
         """Get the network interfaces"""
         instance = self._get(identity)

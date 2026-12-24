@@ -221,6 +221,18 @@ class IncusDriverTestCase(base.BaseTestCase):
         self.assertRaises(error.NotSupportedError,
                           self.driver.get_total_cpus, UUID)
 
+    def test_processors(self):
+        self.node.expanded_config['limits.cpu'] = '0-1'
+        self.assertEqual(
+            [{'id': 'CPU0', 'socket': 'CPU 0', 'model': 'N/A',
+              'vendor': 'N/A', 'cores': '1', 'threads': '1'},
+             {'id': 'CPU1', 'socket': 'CPU 1', 'model': 'N/A',
+              'vendor': 'N/A', 'cores': '1', 'threads': '1'}],
+            self.driver.get_processors(UUID))
+        del self.node.expanded_config['limits.cpu']
+        self.assertRaises(error.NotSupportedError,
+                          self.driver.get_processors, UUID)
+
     def test_nics(self):
         self.assertEqual(
             [{'id': '00:16:3e:00:00:01', 'mac': '00:16:3e:00:00:01'},
