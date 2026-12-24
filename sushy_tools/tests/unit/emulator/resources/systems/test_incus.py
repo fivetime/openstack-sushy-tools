@@ -14,6 +14,7 @@ import threading
 from unittest import mock
 
 from oslotest import base
+import requests
 
 from sushy_tools.emulator.resources.systems import incusdriver
 from sushy_tools import error
@@ -108,6 +109,17 @@ class IncusDriverTestCase(base.BaseTestCase):
         exc = self.assertRaises(error.FishyError, self.driver.uuid, UUID)
         self.assertNotIsInstance(exc, error.NotFound)
         self.assertIn('refused', str(exc))
+
+    def test_connection_is_kept_until_it_fails(self):
+        self.driver.uuid(UUID)
+        self.driver.name(UUID)
+        self.assertEqual(1, self.pylxd.Client.call_count)
+
+        self.client.instances.all.side_effect = [
+            requests.ConnectionError('restarting'), [self.node]]
+        self.assertRaises(error.FishyError, self.driver.uuid, UUID)
+        self.assertEqual(UUID, self.driver.uuid(UUID))
+        self.assertEqual(2, self.pylxd.Client.call_count)
 
     def test_power_state(self):
         for status, expected in (('Running', 'On'), ('Frozen', 'On'),

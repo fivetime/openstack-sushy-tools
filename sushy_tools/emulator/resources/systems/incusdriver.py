@@ -69,6 +69,7 @@ class IncusDriver(AbstractSystemsDriver):
 
     def __init__(self):
         super().__init__()
+        self._client = None
         self._boot_devices = memoize.PersistentDict()
         if hasattr(self._boot_devices, 'make_permanent'):
             self._boot_devices.make_permanent(
@@ -77,7 +78,10 @@ class IncusDriver(AbstractSystemsDriver):
     @contextlib.contextmanager
     def _connection(self):
         try:
-            yield pylxd.Client(endpoint=self._socket)
+            # Connecting costs more than a lookup, and a request needs several
+            if self._client is None:
+                self._client = pylxd.Client(endpoint=self._socket)
+            yield self._client
 
         except pylxd.exceptions.NotFound as exc:
             raise error.NotFound('Incus: %s' % exc)
@@ -85,6 +89,7 @@ class IncusDriver(AbstractSystemsDriver):
         except (pylxd.exceptions.ClientConnectionFailed,
                 pylxd.exceptions.LXDAPIException,
                 requests.RequestException) as exc:
+            self._client = None
             raise error.FishyError(
                 'Error from Incus at %s: %s' % (self._socket, exc))
 
