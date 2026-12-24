@@ -345,6 +345,13 @@ class ManagersTestCase(EmulatorTestCase):
 class SystemsTestCase(EmulatorTestCase):
 
     @patch_resource('systems')
+    def test_system_not_allowed(self, systems_mock):
+        with mock.patch.dict(main.app.config,
+                             SUSHY_EMULATOR_ALLOWED_INSTANCES=['xxx']):
+            response = self.app.get('/redfish/v1/Systems/yyy')
+        self.assertEqual(404, response.status_code)
+
+    @patch_resource('systems')
     def test_system_collection_resource(self, systems_mock):
         type(systems_mock.return_value).systems = mock.PropertyMock(
             return_value=['host0', 'host1'])
