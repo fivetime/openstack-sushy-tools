@@ -14,6 +14,8 @@ import functools
 
 import flask
 
+from sushy_tools import error as sushy_error
+
 
 def debug(*args, **kwargs):
     flask.current_app.logger.debug(*args, **kwargs)
@@ -52,7 +54,7 @@ def ensure_instance_access(decorated_func):
     @functools.wraps(decorated_func)
     def decorator(*args, **kwargs):
         if instance_denied(**kwargs):
-            raise error.NotFound()
+            raise sushy_error.NotFound()
 
         return decorated_func(*args, **kwargs)
 

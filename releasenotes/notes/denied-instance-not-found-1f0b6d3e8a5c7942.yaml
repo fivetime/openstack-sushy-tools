@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    A request for a system that ``SUSHY_EMULATOR_ALLOWED_INSTANCES`` does not
+    list is answered with 404 instead of 500.

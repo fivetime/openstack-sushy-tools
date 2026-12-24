@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    Adds an Incus systems driver, enabled by the new option
+    ``SUSHY_EMULATOR_INCUS_SOCKET``. It controls the power of Incus instances
+    and reports their CPUs, memory and network interfaces. System containers
+    have no firmware, so there is no virtual media or network boot.
+  - |
+    With both ``SUSHY_EMULATOR_LIBVIRT_URI`` and
+    ``SUSHY_EMULATOR_INCUS_SOCKET`` set, one emulator serves the libvirt
+    domains and the Incus instances.

@@ -761,6 +761,35 @@ Or update their boot device:
        -H "Content-Type: application/json" -X PATCH \
         http://localhost:8000/redfish/v1/Systems/<uuid>
 
+Systems resource driver: Incus
+++++++++++++++++++++++++++++++
+
+The Incus driver manages the power of the instances of an Incus server, which
+it reaches over a Unix socket. It needs `pylxd`.
+
+.. code-block:: python
+
+   SUSHY_EMULATOR_INCUS_SOCKET = '/var/lib/incus/unix.socket'
+
+Access to this socket amounts to root access to the host, so set up
+authentication (``SUSHY_EMULATOR_AUTH_FILE``), and limit the instances with
+``SUSHY_EMULATOR_ALLOWED_INSTANCES`` where not all should be exposed.
+
+The UUID of a system is the ``volatile.uuid`` of the instance. A power change
+that fails within a few seconds is reported to the client, one that takes
+longer goes on in the background and its failure is logged. An instance that
+does not shut down within ``SUSHY_EMULATOR_INCUS_SHUTDOWN_TIMEOUT`` seconds is
+left running.
+
+System containers have no firmware. Their boot device can be set, but has no
+effect, and virtual media and network boot are not supported. Ironic can
+therefore control their power, but not deploy them.
+
+With ``SUSHY_EMULATOR_LIBVIRT_URI`` set as well, one emulator serves both the
+libvirt domains and the Incus instances. A name that exists in both is refused,
+use the UUID. While one of the two servers is down, the systems of the other
+are still served.
+
 Systems resource driver: fake
 +++++++++++++++++++++++++++++
 

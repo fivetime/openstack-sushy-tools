@@ -39,8 +39,10 @@ from sushy_tools.emulator.resources import indicators as inddriver
 from sushy_tools.emulator.resources import managers as mgrdriver
 from sushy_tools.emulator.resources import storage as stgdriver
 from sushy_tools.emulator.resources.systems import fakedriver
+from sushy_tools.emulator.resources.systems import incusdriver
 from sushy_tools.emulator.resources.systems import ironicdriver
 from sushy_tools.emulator.resources.systems import libvirtdriver
+from sushy_tools.emulator.resources.systems import multidriver
 from sushy_tools.emulator.resources.systems import novadriver
 from sushy_tools.emulator.resources import vmedia as vmddriver
 from sushy_tools.emulator.resources import volumes as voldriver
@@ -206,14 +208,31 @@ class Application(flask.Flask):
                 self.config, self.logger, ironic_cloud)()
 
         else:
-            if not libvirtdriver.is_loaded:
-                self.logger.error('libvirt driver not loaded')
-                sys.exit(1)
-
             libvirt_uri = self.config.get('SUSHY_EMULATOR_LIBVIRT_URI', '')
+            incus_socket = self.config.get('SUSHY_EMULATOR_INCUS_SOCKET')
+            drivers = []
 
-            result = libvirtdriver.LibvirtDriver.initialize(
-                self.config, self.logger, libvirt_uri)()
+            if libvirt_uri or not incus_socket:
+                if not libvirtdriver.is_loaded:
+                    self.logger.error('libvirt driver not loaded')
+                    sys.exit(1)
+
+                drivers.append(libvirtdriver.LibvirtDriver.initialize(
+                    self.config, self.logger, libvirt_uri)())
+
+            if incus_socket:
+                if not incusdriver.is_loaded:
+                    self.logger.error('Incus driver not loaded')
+                    sys.exit(1)
+
+                drivers.append(incusdriver.IncusDriver.initialize(
+                    self.config, self.logger, incus_socket)())
+
+            if len(drivers) == 1:
+                result = drivers[0]
+            else:
+                result = multidriver.MultiDriver.initialize(
+                    self.config, self.logger, drivers)()
 
         self.logger.debug('Initialized system resource backed by %s driver',
                           result)
@@ -1143,6 +1162,11 @@ def cleanup_zombies(signum, frame):
             pass
 
 
+def exit_on_sigterm(signum, frame):
+    """Signal handler for SIGTERM that stops the emulator."""
+    sys.exit(0)
+
+
 def parse_args():
     parser = argparse.ArgumentParser('sushy-emulator')
     parser.add_argument('--config',
@@ -1209,6 +1233,10 @@ def parse_args():
 def main():
 
     args = parse_args()
+
+    # The kernel does not apply the default action of SIGTERM to PID 1, which
+    # the emulator usually is in a container
+    signal.signal(signal.SIGTERM, exit_on_sigterm)
 
     # Install the SIGCHLD handler to clean up zombie processes
     signal.signal(signal.SIGCHLD, cleanup_zombies)

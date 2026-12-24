@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    ``sushy-emulator`` now exits on ``SIGTERM`` when it runs as the main
+    process of a container. Previously the signal was ignored, so stopping
+    the container had to wait for the timeout and kill the process.
