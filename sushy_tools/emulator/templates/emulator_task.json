@@ -1,0 +1,16 @@
+{
+    "@odata.type": "#Task.v1_4_3.Task",
+    "Id": {{ task.id|tojson }},
+    "Name": {{ task.name|tojson }},
+    "TaskState": {{ task.state|tojson }},
+    "TaskStatus": {{ ("Critical" if task.state == "Exception" else "OK")|tojson }},
+    "Messages": [
+        {%- if task.message %}
+        {
+            "MessageId": "Base.1.0.GeneralError",
+            "Message": {{ task.message|tojson }}
+        }
+        {%- endif %}
+    ],
+    "@odata.id": {{ "/redfish/v1/TaskService/Tasks/%s"|format(task.id)|tojson }}
+}

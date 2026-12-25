@@ -330,3 +330,25 @@ class AbstractSystemsDriver(metaclass=abc.ABCMeta):
         :returns: None
         """
         raise error.NotSupportedError('Not implemented')
+
+    def can_rebuild(self, identity):
+        """Tell if the system may be rebuilt or erased by the emulator
+
+        :returns: True or False
+        """
+        raise error.NotSupportedError('Not implemented')
+
+    def rebuild(self, identity, image=None, metadata=None, cloud_init=None):
+        """Replace the root disk of the system, which must be powered off
+
+        :param image: `url` and `sha256` of the image, or `None` to leave the
+                      system without an operating system
+        :param metadata: `url` and `sha256` of the metadata of the image if
+                         they are in a file of their own
+        :param cloud_init: cloud-init configuration of the new system with
+                           values for `user-data`, `vendor-data` and
+                           `network-config`, all optional
+        :returns: function that does the work, to run in the background. What
+                  can be checked before is checked by the call itself.
+        """
+        raise error.NotSupportedError('Not implemented')

@@ -128,3 +128,5 @@ class MultiDriver(AbstractSystemsDriver):
     find_or_create_storage_volume = _of_any('find_or_create_storage_volume')
     get_http_boot_uri = _of_system('get_http_boot_uri')
     set_http_boot_uri = _of_any('set_http_boot_uri')
+    can_rebuild = _of_system('can_rebuild')
+    rebuild = _of_system('rebuild')

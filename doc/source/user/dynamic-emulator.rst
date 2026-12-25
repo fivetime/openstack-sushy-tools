@@ -782,8 +782,44 @@ does not shut down within ``SUSHY_EMULATOR_INCUS_SHUTDOWN_TIMEOUT`` seconds is
 left running.
 
 System containers have no firmware. They only start from their disk: selecting
-``Cd`` or ``Pxe`` as the boot device is refused. Ironic can therefore control
-their power, but not deploy them.
+``Cd`` or ``Pxe`` as the boot device is refused, so the ramdisk of Ironic
+cannot run in them. Instead, Incus itself can replace their root disk. An
+instance has to be marked for this in its own configuration, a profile does not
+count:
+
+.. code-block:: bash
+
+   incus config set <instance> user.sushy-tools.rebuild=true
+
+Its system resource then offers two more actions. Both need the instance to be
+powered off:
+
+``Oem/SushyTools.Rebuild``
+  replaces the root disk by an image, and the cloud-init configuration of the
+  instance by the one in the request. The image is an Incus image of one file,
+  or of two files if ``Metadata`` is given. It is downloaded to the temporary
+  directory of the emulator and only stays in Incus if it was there before.
+``Oem/SushyTools.Erase``
+  replaces the root disk by an empty one and removes the cloud-init
+  configuration. It is refused if the instance has other volumes, which would
+  keep their data.
+
+.. code-block:: bash
+
+   curl -i -H "Content-Type: application/json" -d '{
+       "Image": {"URL": "https://<server>/rootfs.squashfs", "SHA256": "<sum>"},
+       "Metadata": {"URL": "https://<server>/incus.tar.xz", "SHA256": "<sum>"},
+       "CloudInit": {"UserData": "#cloud-config\n{}",
+                     "VendorData": "#cloud-config\n{}",
+                     "NetworkConfig": "{\"version\": 2}"}
+     }' \
+     http://localhost:8000/redfish/v1/Systems/<uuid>/Actions/Oem/SushyTools.Rebuild
+
+The reply is ``202`` with the location of a Redfish task, whose ``TaskState``
+becomes ``Completed`` or ``Exception``. Tasks are kept in memory and are gone
+after a restart of the emulator. The `ironic-incus-driver
+<https://github.com/fivetime/ironic-incus-driver>`_ uses these actions to
+deploy and clean instances with Ironic.
 
 With ``SUSHY_EMULATOR_LIBVIRT_URI`` set as well, one emulator serves both the
 libvirt domains and the Incus instances. A name that exists in both is refused,

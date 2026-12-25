@@ -11,7 +11,9 @@
 #    under the License.
 
 import contextlib
+import hashlib
 import re
+import tempfile
 import threading
 import uuid
 
@@ -40,13 +42,27 @@ UNITS = {'': 1, 'B': 1,
          'kB': 10 ** 3, 'MB': 10 ** 6, 'GB': 10 ** 9, 'TB': 10 ** 12,
          'KiB': 2 ** 10, 'MiB': 2 ** 20, 'GiB': 2 ** 30, 'TiB': 2 ** 40}
 
+# An instance is rebuilt or erased only if this is "true" in its own
+# configuration, a profile does not count.
+REBUILD_KEY = 'user.sushy-tools.rebuild'
+
+# What cloud-init reads. The user.* keys are the old names.
+CLOUD_INIT_KEYS = ('cloud-init.user-data', 'cloud-init.vendor-data',
+                   'cloud-init.network-config', 'user.user-data',
+                   'user.vendor-data', 'user.network-config',
+                   'user.meta-data')
+
+# To connect and between two reads, in seconds
+DOWNLOAD_TIMEOUT = (30, 60)
+
 
 class IncusDriver(AbstractSystemsDriver):
     """Incus driver
 
     Power management of Incus instances. A system container has no firmware:
     it only starts from its disk, and there is no boot mode, network boot or
-    virtual media.
+    virtual media. Its operating system is installed by Incus itself, see
+    `rebuild`.
     """
 
     # What a Redfish reset does: Incus action, by force, on a running instance
@@ -69,6 +85,8 @@ class IncusDriver(AbstractSystemsDriver):
     def __init__(self):
         super().__init__()
         self._client = None
+        # An image is removed after its use, so one rebuild at a time
+        self._rebuild_lock = threading.Lock()
 
     @contextlib.contextmanager
     def _connection(self):
@@ -233,9 +251,15 @@ class IncusDriver(AbstractSystemsDriver):
                 for cpu in range(self.get_total_cpus(identity))]
 
     def get_nics(self, identity):
-        """Get the network interfaces"""
+        """Get the network interfaces
+
+        The ID is the name of the interface in a container, where the MAC
+        address does not help: `systemd-networkd` cannot find a virtual
+        Ethernet interface by it. The name in a virtual machine is not known,
+        and the ID is the MAC address.
+        """
         instance = self._get(identity)
-        macs = []
+        nics = []
         for name, device in sorted(instance.expanded_devices.items()):
             if device.get('type') != 'nic':
                 continue
@@ -243,5 +267,126 @@ class IncusDriver(AbstractSystemsDriver):
                    or instance.expanded_config.get(
                        'volatile.%s.hwaddr' % name))
             if mac:
-                macs.append(mac)
-        return [{'id': mac, 'mac': mac} for mac in macs]
+                interface = None
+                if instance.type == 'container':
+                    interface = (device.get('name')
+                                 or instance.expanded_config.get(
+                                     'volatile.%s.name' % name))
+                nics.append({'id': interface or mac, 'mac': mac})
+        return nics
+
+    def can_rebuild(self, identity):
+        """Tell if the instance is marked for rebuilds"""
+        return self._get(identity).config.get(REBUILD_KEY) == 'true'
+
+    def _find_rebuildable(self, client, identity, erase):
+        instance = self._find(client, identity)
+        if instance.config.get(REBUILD_KEY) != 'true':
+            raise error.FishyError(
+                'Incus instance %s must not be rebuilt: %s is not "true"'
+                % (instance.name, REBUILD_KEY), code=403)
+        if instance.status != 'Stopped':
+            raise error.Conflict(
+                'Incus instance %s is not stopped' % instance.name)
+        volumes = sorted(
+            name for name, device in instance.expanded_devices.items()
+            if device.get('type') == 'disk' and device.get('pool')
+            and device.get('path') != '/')
+        if erase and volumes:
+            raise error.Conflict(
+                'Incus instance %s has more volumes than its root disk, which '
+                'would keep their data: %s'
+                % (instance.name, ', '.join(volumes)))
+        return instance
+
+    @staticmethod
+    def _download(source, target, *hashes):
+        url = source['url']
+        digest = hashlib.sha256()
+        try:
+            with requests.get(url, stream=True,
+                              timeout=DOWNLOAD_TIMEOUT) as response:
+                response.raise_for_status()
+                for chunk in response.iter_content(2 ** 20):
+                    target.write(chunk)
+                    for each in (digest, *hashes):
+                        each.update(chunk)
+        except requests.RequestException as exc:
+            raise error.FishyError('Cannot download %s: %s' % (url, exc))
+        if digest.hexdigest() != source['sha256'].lower():
+            raise error.FishyError(
+                'The SHA-256 checksum of %s is %s instead of %s'
+                % (url, digest.hexdigest(), source['sha256']))
+        target.seek(0)
+
+    @contextlib.contextmanager
+    def _image(self, image, metadata):
+        """Have an image in Incus, and remove it later if it was not there"""
+        # Incus identifies an image by the checksum of its files, one after
+        # the other
+        fingerprint = hashlib.sha256()
+        with (tempfile.TemporaryFile() as metadata_file,
+              tempfile.TemporaryFile() as image_file):
+            if metadata:
+                self._download(metadata, metadata_file, fingerprint)
+            self._download(image, image_file, fingerprint)
+            fingerprint = fingerprint.hexdigest()
+
+            with self._connection() as client:
+                known = client.images.exists(fingerprint)
+                if not known:
+                    client.images.create(
+                        image_file, metadata=metadata_file if metadata
+                        else None)
+        try:
+            yield fingerprint
+        finally:
+            if not known:
+                try:
+                    with self._connection() as client:
+                        client.images.get(fingerprint).delete(wait=True)
+                except error.FishyError as exc:
+                    self._logger.warning('Image %s is left in Incus: %s',
+                                         fingerprint, exc)
+
+    def _replace_root(self, identity, source, cloud_init):
+        with self._connection() as client:
+            name = self._find_rebuildable(
+                client, identity, erase=source['type'] == 'none').name
+            instance = client.instances.get(name)
+            for key in CLOUD_INIT_KEYS:
+                instance.config.pop(key, None)
+            instance.config.update(cloud_init)
+            instance.save(wait=True)
+            operation = instance.api.rebuild.post(
+                json={'source': source}).json()['operation']
+            client.operations.wait_for_operation(operation)
+
+    def rebuild(self, identity, image=None, metadata=None, cloud_init=None):
+        """Replace the root disk of the instance
+
+        The name, the UUID, the devices and the limits of the instance stay.
+        Its cloud-init configuration is replaced as well: what is not given is
+        removed.
+
+        :raises: FishyError with code 403 if the instance is not marked for
+                 rebuilds, Conflict if it is running or, without an image, if
+                 it has other volumes
+        """
+        cloud_init = {'cloud-init.%s' % key: value
+                      for key, value in (cloud_init or {}).items() if value}
+        with self._connection() as client:
+            self._find_rebuildable(client, identity, erase=not image)
+
+        def work():
+            with self._rebuild_lock:
+                if not image:
+                    self._replace_root(identity, {'type': 'none'}, {})
+                    return
+                with self._image(image, metadata) as fingerprint:
+                    self._replace_root(
+                        identity,
+                        {'type': 'image', 'fingerprint': fingerprint},
+                        cloud_init)
+
+        return work

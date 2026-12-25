@@ -10,6 +10,7 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+import hashlib
 import threading
 from unittest import mock
 
@@ -39,14 +40,19 @@ class FakeInstance:
                  devices=None):
         self.name = name
         self.status = status
-        self.expanded_config = {'volatile.uuid': uuid, **(config or {})}
+        self.type = 'container'
+        self.config = {'volatile.uuid': uuid, **(config or {})}
+        self.expanded_config = self.config
         self.expanded_devices = devices or {}
         self.api = mock.MagicMock()
         self.api.state.put.return_value.json.return_value = {
             'operation': '/1.0/operations/op1'}
+        self.api.rebuild.post.return_value.json.return_value = {
+            'operation': '/1.0/operations/op2'}
+        self.save = mock.MagicMock()
 
 
-class IncusDriverTestCase(base.BaseTestCase):
+class IncusBaseTestCase(base.BaseTestCase):
 
     def setUp(self):
         super().setUp()
@@ -74,6 +80,9 @@ class IncusDriverTestCase(base.BaseTestCase):
         self.logger = mock.MagicMock()
         self.driver = incusdriver.IncusDriver.initialize(
             {}, self.logger, '/run/incus.sock')()
+
+
+class IncusDriverTestCase(IncusBaseTestCase):
 
     def _state_calls(self):
         return [c.kwargs['json'] for c in
@@ -238,3 +247,147 @@ class IncusDriverTestCase(base.BaseTestCase):
             [{'id': '00:16:3e:00:00:01', 'mac': '00:16:3e:00:00:01'},
              {'id': '00:16:3e:00:00:02', 'mac': '00:16:3e:00:00:02'}],
             self.driver.get_nics(UUID))
+
+    def test_nics_of_a_container_have_names(self):
+        self.node.expanded_devices['eth1']['name'] = 'lan'
+        self.node.expanded_config['volatile.eth0.name'] = 'eth0'
+        self.assertEqual(
+            [{'id': 'eth0', 'mac': '00:16:3e:00:00:01'},
+             {'id': 'lan', 'mac': '00:16:3e:00:00:02'}],
+            self.driver.get_nics(UUID))
+        self.node.type = 'virtual-machine'
+        self.assertEqual('00:16:3e:00:00:02',
+                         self.driver.get_nics(UUID)[1]['id'])
+
+
+class IncusRebuildTestCase(IncusBaseTestCase):
+
+    def setUp(self):
+        super().setUp()
+        self.node.status = 'Stopped'
+        self.node.config = {
+            'user.sushy-tools.rebuild': 'true', 'limits.cpu': '2',
+            'cloud-init.vendor-data': 'old', 'user.user-data': 'old'}
+        self.client.instances.get.return_value = self.node
+
+        self.files = {'http://img/root': b'root', 'http://img/meta': b'meta'}
+        patcher = mock.patch.object(requests, 'get', self._get)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.client.images.exists.return_value = False
+        self.uploads = []
+        self.client.images.create.side_effect = (
+            lambda image, metadata: self.uploads.append(
+                (image.read(), metadata and metadata.read())))
+
+    def _get(self, url, **kwargs):
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        if url in self.files:
+            response.iter_content.return_value = [
+                self.files[url][:2], self.files[url][2:]]
+        else:
+            response.raise_for_status.side_effect = requests.HTTPError('404')
+        return response
+
+    @staticmethod
+    def _source(name, content):
+        return {'url': 'http://img/%s' % name,
+                'sha256': hashlib.sha256(content).hexdigest()}
+
+    def test_can_rebuild(self):
+        self.assertTrue(self.driver.can_rebuild(UUID))
+        self.node.config = {'user.sushy-tools.rebuild': 'false'}
+        self.assertFalse(self.driver.can_rebuild(UUID))
+
+    def test_mark_from_profile_does_not_count(self):
+        self.node.expanded_config = {'volatile.uuid': UUID, **self.node.config}
+        self.node.config = {}
+        self.assertFalse(self.driver.can_rebuild(UUID))
+        exc = self.assertRaises(
+            error.FishyError, self.driver.rebuild, UUID)
+        self.assertEqual(403, exc.code)
+
+    def test_rebuild(self):
+        self.driver.rebuild(
+            UUID, image=self._source('root', b'root'),
+            cloud_init={'user-data': '#cloud-config', 'network-config': ''})()
+
+        fingerprint = hashlib.sha256(b'root').hexdigest()
+        self.assertEqual([(b'root', None)], self.uploads)
+        self.assertEqual(
+            {'user.sushy-tools.rebuild': 'true', 'limits.cpu': '2',
+             'cloud-init.user-data': '#cloud-config'}, self.node.config)
+        self.node.save.assert_called_once_with(wait=True)
+        self.node.api.rebuild.post.assert_called_once_with(
+            json={'source': {'type': 'image', 'fingerprint': fingerprint}})
+        self.client.operations.wait_for_operation.assert_called_once_with(
+            '/1.0/operations/op2')
+        self.client.images.get.assert_called_once_with(fingerprint)
+        self.client.images.get.return_value.delete.assert_called_once_with(
+            wait=True)
+
+    def test_rebuild_from_split_image(self):
+        self.driver.rebuild(
+            UUID, image=self._source('root', b'root'),
+            metadata=self._source('meta', b'meta'))()
+        self.assertEqual([(b'root', b'meta')], self.uploads)
+        self.node.api.rebuild.post.assert_called_once_with(
+            json={'source': {
+                'type': 'image',
+                'fingerprint': hashlib.sha256(b'metaroot').hexdigest()}})
+
+    def test_rebuild_from_known_image(self):
+        self.client.images.exists.return_value = True
+        self.driver.rebuild(UUID, image=self._source('root', b'root'))()
+        self.assertEqual([], self.uploads)
+        self.node.api.rebuild.post.assert_called_once()
+        self.client.images.get.assert_not_called()
+
+    def test_bad_checksum_or_download_changes_nothing(self):
+        for source in (self._source('root', b'other'),
+                       self._source('missing', b'root')):
+            work = self.driver.rebuild(UUID, image=source)
+            self.assertRaises(error.FishyError, work)
+        self.assertEqual([], self.uploads)
+        self.node.save.assert_not_called()
+        self.node.api.rebuild.post.assert_not_called()
+
+    def test_failed_rebuild_removes_image(self):
+        self.client.operations.wait_for_operation.side_effect = (
+            FakeAPIError('disk full'))
+        work = self.driver.rebuild(UUID, image=self._source('root', b'root'))
+        exc = self.assertRaises(error.FishyError, work)
+        self.assertIn('disk full', str(exc))
+        self.client.images.get.return_value.delete.assert_called_once()
+
+    def test_erase(self):
+        self.driver.rebuild(UUID)()
+        self.assertEqual([], self.uploads)
+        self.assertEqual(
+            {'user.sushy-tools.rebuild': 'true', 'limits.cpu': '2'},
+            self.node.config)
+        self.node.api.rebuild.post.assert_called_once_with(
+            json={'source': {'type': 'none'}})
+
+    def test_erase_refuses_other_volumes(self):
+        self.node.expanded_devices = {
+            'root': {'type': 'disk', 'pool': 'p', 'path': '/'},
+            'modules': {'type': 'disk', 'source': '/lib/modules',
+                        'path': '/lib/modules'}}
+        self.driver.rebuild(UUID)
+        self.node.expanded_devices['data'] = {
+            'type': 'disk', 'pool': 'p', 'source': 'vol', 'path': '/data'}
+        exc = self.assertRaises(error.Conflict, self.driver.rebuild, UUID)
+        self.assertIn('data', str(exc))
+        self.driver.rebuild(UUID, image=self._source('root', b'root'))
+
+    def test_running(self):
+        self.node.status = 'Running'
+        self.assertRaises(error.Conflict, self.driver.rebuild, UUID)
+
+    def test_checked_again_in_the_background(self):
+        work = self.driver.rebuild(UUID)
+        self.node.config = {}
+        self.assertRaises(error.FishyError, work)
+        self.node.api.rebuild.post.assert_not_called()

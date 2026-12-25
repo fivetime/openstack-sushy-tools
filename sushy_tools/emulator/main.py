@@ -17,6 +17,7 @@ import argparse
 from datetime import datetime
 import json
 import os
+import re
 import signal
 import ssl
 import sys
@@ -46,6 +47,7 @@ from sushy_tools.emulator.resources.systems import multidriver
 from sushy_tools.emulator.resources.systems import novadriver
 from sushy_tools.emulator.resources import vmedia as vmddriver
 from sushy_tools.emulator.resources import volumes as voldriver
+from sushy_tools.emulator import tasks
 from sushy_tools import error
 
 
@@ -277,6 +279,11 @@ class Application(flask.Flask):
     @memoize.memoize()
     def volumes(self):
         return voldriver.StaticDriver(self.config, self.logger)
+
+    @property
+    @memoize.memoize()
+    def tasks(self):
+        return tasks.Tasks(self.logger)
 
     @property
     @memoize.memoize()
@@ -554,6 +561,7 @@ def system_resource(identity):
             identity=identity,
             name=app.systems.name(identity),
             uuid=app.systems.uuid(identity),
+            can_rebuild=try_get(app.systems.can_rebuild),
             power_state=app.systems.get_power_state(identity),
             total_memory_gb=try_get(app.systems.get_total_memory),
             bios_version=bios_version,
@@ -811,6 +819,68 @@ def system_reset_action(identity):
                     identity, reset_type)
 
     return '', 204
+
+
+def _rebuild_file(body, name, required=False):
+    """Get the location of a file from the body of a rebuild request"""
+    source = body.get(name)
+    if source is None and not required:
+        return None
+    if (not isinstance(source, dict)
+            or not isinstance(source.get('URL'), str)
+            or not re.match('https?://', source['URL'])
+            or not re.fullmatch('[0-9a-fA-F]{64}',
+                                str(source.get('SHA256')))):
+        raise error.BadRequest(
+            '%s needs an HTTP(S) URL and its SHA256 checksum' % name)
+    return {'url': source['URL'], 'sha256': source['SHA256']}
+
+
+def _start_rebuild(name, identity, **kwargs):
+    work = app.systems.rebuild(identity, **kwargs)
+    uuid = app.systems.uuid(identity)
+    app.logger.info('%s of system "%s" requested', name, uuid)
+    task = app.tasks.start(name, uuid, work)
+    return (app.render_template('emulator_task.json',
+                                task=app.tasks.get(task)),
+            202, {'Location': '/redfish/v1/TaskService/Tasks/%s' % task})
+
+
+@app.route('/redfish/v1/Systems/<identity>/Actions/Oem/SushyTools.Rebuild',
+           methods=['POST'])
+@api_utils.ensure_instance_access
+@api_utils.returns_json
+def system_rebuild_action(identity):
+    body = flask.request.json
+    if not isinstance(body, dict):
+        raise error.BadRequest('The body must be an object')
+    unknown = set(body) - {'Image', 'Metadata', 'CloudInit'}
+    if unknown:
+        raise error.BadRequest(
+            'Unknown properties: %s' % ', '.join(sorted(unknown)))
+
+    names = {'UserData': 'user-data', 'VendorData': 'vendor-data',
+             'NetworkConfig': 'network-config'}
+    cloud_init = body.get('CloudInit') or {}
+    if (not isinstance(cloud_init, dict) or set(cloud_init) - set(names)
+            or not all(isinstance(value, str)
+                       for value in cloud_init.values())):
+        raise error.BadRequest(
+            'CloudInit takes the strings %s' % ', '.join(names))
+
+    return _start_rebuild(
+        'Rebuild', identity,
+        image=_rebuild_file(body, 'Image', required=True),
+        metadata=_rebuild_file(body, 'Metadata'),
+        cloud_init={names[key]: value for key, value in cloud_init.items()})
+
+
+@app.route('/redfish/v1/Systems/<identity>/Actions/Oem/SushyTools.Erase',
+           methods=['POST'])
+@api_utils.ensure_instance_access
+@api_utils.returns_json
+def system_erase_action(identity):
+    return _start_rebuild('Erase', identity)
 
 
 @app.route('/redfish/v1/Systems/<identity>/BIOS', methods=['GET'])
@@ -1135,6 +1205,13 @@ def simple_task_service():
 @api_utils.returns_json
 def simple_task():
     return app.render_template('task.json')
+
+
+@app.route('/redfish/v1/TaskService/Tasks/<task_id>', methods=['GET'])
+@api_utils.returns_json
+def task_resource(task_id):
+    return app.render_template('emulator_task.json',
+                               task=app.tasks.get(task_id))
 
 
 def cleanup_zombies(signum, frame):

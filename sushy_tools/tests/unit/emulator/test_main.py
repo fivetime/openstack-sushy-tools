@@ -14,10 +14,12 @@ import os
 import signal
 import tempfile
 from unittest import mock
+import uuid
 
 from oslotest import base
 
 from sushy_tools.emulator import main
+from sushy_tools.emulator import tasks
 from sushy_tools import error
 
 
@@ -387,6 +389,7 @@ class SystemsTestCase(EmulatorTestCase):
         self.assertEqual('xxxx-yyyy-zzzz', response.json['Id'])
         self.assertEqual('zzzz-yyyy-xxxx', response.json['UUID'])
         self.assertEqual('On', response.json['PowerState'])
+        self.assertIn('#SushyTools.Rebuild', response.json['Actions']['Oem'])
         self.assertEqual('Off', response.json['IndicatorLED'])
         self.assertEqual(
             1, response.json['MemorySummary']['TotalSystemMemoryGiB'])
@@ -1764,3 +1767,84 @@ class ZombieCleanupTestCase(base.BaseTestCase):
         # Verify logging was attempted
         mock_logger.debug.assert_called_once_with(
             "Reaped zombie process %d with status %d", 12345, 0)
+
+
+@patch_resource('systems')
+class RebuildTestCase(EmulatorTestCase):
+
+    url = '/redfish/v1/Systems/%s/Actions/Oem/SushyTools.%s'
+    image = {'URL': 'https://img/root', 'SHA256': 'a' * 64}
+
+    def setUp(self):
+        super().setUp()
+        self.started = []
+        patcher = mock.patch.object(tasks.threading, 'Thread', self._thread)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _thread(self, target, args, daemon):
+        self.started.append(lambda: target(*args))
+        return mock.Mock()
+
+    def _post(self, action, body, systems_mock):
+        systems_mock = systems_mock.return_value
+        systems_mock.uuid.return_value = str(uuid.uuid4())
+        return self.app.post(self.url % (self.uuid, action), json=body)
+
+    def test_rebuild(self, systems_mock):
+        response = self._post('Rebuild', {
+            'Image': self.image, 'CloudInit': {'UserData': '#cloud-config'},
+        }, systems_mock)
+        self.assertEqual(202, response.status_code)
+        rebuild = systems_mock.return_value.rebuild
+        rebuild.assert_called_once_with(
+            self.uuid,
+            image={'url': 'https://img/root', 'sha256': 'a' * 64},
+            metadata=None, cloud_init={'user-data': '#cloud-config'})
+
+        url = response.headers['Location']
+        self.assertEqual('Running', self.app.get(url).json['TaskState'])
+        self.started[0]()
+        rebuild.return_value.assert_called_once_with()
+        self.assertEqual('Completed', self.app.get(url).json['TaskState'])
+
+    def test_failure(self, systems_mock):
+        systems_mock.return_value.rebuild.return_value.side_effect = (
+            error.FishyError('disk "full"'))
+        response = self._post('Erase', {}, systems_mock)
+        self.assertEqual(202, response.status_code)
+        self.started[0]()
+        task = self.app.get(response.headers['Location']).json
+        self.assertEqual('Exception', task['TaskState'])
+        self.assertEqual('disk "full"', task['Messages'][0]['Message'])
+
+    def test_one_task_per_system(self, systems_mock):
+        self._post('Erase', {}, systems_mock)
+        response = self.app.post(self.url % (self.uuid, 'Erase'), json={})
+        self.assertEqual(409, response.status_code)
+        self.started[0]()
+        response = self.app.post(self.url % (self.uuid, 'Erase'), json={})
+        self.assertEqual(202, response.status_code)
+
+    def test_bad_requests(self, systems_mock):
+        for body in ([], {}, {'Image': 'x'},
+                     {'Image': {'URL': 'file:///x', 'SHA256': 'a' * 64}},
+                     {'Image': {'URL': 'https://x', 'SHA256': 'a'}},
+                     {'Image': self.image, 'Metadata': {'URL': 'https://x'}},
+                     {'Image': self.image, 'Imagee': 1},
+                     {'Image': self.image, 'CloudInit': {'UserData': 1}},
+                     {'Image': self.image, 'CloudInit': {'Meta': 'x'}}):
+            response = self._post('Rebuild', body, systems_mock)
+            self.assertEqual(400, response.status_code, body)
+        systems_mock.return_value.rebuild.assert_not_called()
+
+    def test_refused(self, systems_mock):
+        systems_mock.return_value.rebuild.side_effect = error.FishyError(
+            'not marked', code=403)
+        response = self._post('Erase', {}, systems_mock)
+        self.assertEqual(403, response.status_code)
+        self.assertEqual([], self.started)
+
+    def test_unknown_task(self, systems_mock):
+        response = self.app.get('/redfish/v1/TaskService/Tasks/nope')
+        self.assertEqual(404, response.status_code)
