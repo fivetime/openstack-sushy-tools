@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    The Incus driver can install and erase the operating system of an instance.
+    The new actions ``Oem/SushyTools.Rebuild`` and ``Oem/SushyTools.Erase`` of
+    a system replace its root disk by an image or by an empty one. They are
+    only offered for instances with ``user.sushy-tools.rebuild=true`` in their
+    own configuration.
+  - |
+    Work that goes on after the reply is shown as a task under
+    ``/redfish/v1/TaskService/Tasks``.
