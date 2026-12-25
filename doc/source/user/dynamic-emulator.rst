@@ -789,7 +789,7 @@ count:
 
 .. code-block:: bash
 
-   incus config set <instance> user.sushy-tools.rebuild=true
+   incus config set <instance> user.redfish.rebuild=true
 
 Its system resource then offers two more actions. Both need the instance to be
 powered off:

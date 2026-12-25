@@ -266,7 +266,7 @@ class IncusRebuildTestCase(IncusBaseTestCase):
         super().setUp()
         self.node.status = 'Stopped'
         self.node.config = {
-            'user.sushy-tools.rebuild': 'true', 'limits.cpu': '2',
+            'user.redfish.rebuild': 'true', 'limits.cpu': '2',
             'cloud-init.vendor-data': 'old', 'user.user-data': 'old'}
         self.client.instances.get.return_value = self.node
 
@@ -297,7 +297,7 @@ class IncusRebuildTestCase(IncusBaseTestCase):
 
     def test_can_rebuild(self):
         self.assertTrue(self.driver.can_rebuild(UUID))
-        self.node.config = {'user.sushy-tools.rebuild': 'false'}
+        self.node.config = {'user.redfish.rebuild': 'false'}
         self.assertFalse(self.driver.can_rebuild(UUID))
 
     def test_mark_from_profile_does_not_count(self):
@@ -316,7 +316,7 @@ class IncusRebuildTestCase(IncusBaseTestCase):
         fingerprint = hashlib.sha256(b'root').hexdigest()
         self.assertEqual([(b'root', None)], self.uploads)
         self.assertEqual(
-            {'user.sushy-tools.rebuild': 'true', 'limits.cpu': '2',
+            {'user.redfish.rebuild': 'true', 'limits.cpu': '2',
              'cloud-init.user-data': '#cloud-config'}, self.node.config)
         self.node.save.assert_called_once_with(wait=True)
         self.node.api.rebuild.post.assert_called_once_with(
@@ -365,7 +365,7 @@ class IncusRebuildTestCase(IncusBaseTestCase):
         self.driver.rebuild(UUID)()
         self.assertEqual([], self.uploads)
         self.assertEqual(
-            {'user.sushy-tools.rebuild': 'true', 'limits.cpu': '2'},
+            {'user.redfish.rebuild': 'true', 'limits.cpu': '2'},
             self.node.config)
         self.node.api.rebuild.post.assert_called_once_with(
             json={'source': {'type': 'none'}})

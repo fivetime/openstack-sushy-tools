@@ -44,7 +44,7 @@ UNITS = {'': 1, 'B': 1,
 
 # An instance is rebuilt or erased only if this is "true" in its own
 # configuration, a profile does not count.
-REBUILD_KEY = 'user.sushy-tools.rebuild'
+REBUILD_KEY = 'user.redfish.rebuild'
 
 # What cloud-init reads. The user.* keys are the old names.
 CLOUD_INIT_KEYS = ('cloud-init.user-data', 'cloud-init.vendor-data',
